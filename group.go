@@ -58,6 +58,11 @@ type Client struct {
 	// certificate changed with the signature key.
 	SameIdentity func(a, b *Credential) bool
 
+	// ValidateCredential authenticates a credential bound to a leaf signature key.
+	// It is called before a candidate tree is accepted. A nil hook accepts
+	// credentials after the standard MLS checks. It does not authorize membership.
+	ValidateCredential func(*Credential, SignaturePublicKey) error
+
 	// Padding blurs the length of the messages [Group.Protect]
 	// produces: the plaintext is padded with zeros until its length
 	// is a multiple of Padding. Zero or one means no padding, which
@@ -101,16 +106,17 @@ type Group struct {
 	Index       LeafIndex    // the member's own leaf
 	Secrets     *TreeSecrets // the member's private view of the tree
 
-	client     *Client
-	interim    []byte // interim transcript hash
-	keys       *secretTree
-	proposals  map[string]*AuthenticatedContent // by proposal reference
-	updated    map[LeafIndex]string             // reference of each leaf's latest staged update
-	updates    map[string][]byte                // encryption keys of one's own updates, by public key
-	resumption map[uint64][]byte                // resumption PSKs, by epoch
-	prior      *Group                           // the group this one was resumed from
-	resumed    *PreSharedKeyID                  // the key that links it to prior
-	reinit     *Reinit                          // set by a commit that reinitializes
+	client        *Client
+	signaturePriv []byte
+	interim       []byte // interim transcript hash
+	keys          *secretTree
+	proposals     map[string]*AuthenticatedContent // by proposal reference
+	updated       map[LeafIndex]string             // reference of each leaf's latest staged update
+	updates       map[string]updateKeys            // private keys of one's own updates, by encryption public key
+	resumption    map[uint64][]byte                // resumption PSKs, by epoch
+	prior         *Group                           // the group this one was resumed from
+	resumed       *PreSharedKeyID                  // the key that links it to prior
+	reinit        *Reinit                          // set by a commit that reinitializes
 }
 
 // EpochAuthenticator is the value that members compare out of band to
@@ -263,22 +269,26 @@ func (c *Client) join(w *Welcome, tree RatchetTree, old *Group) (*Group, error) 
 	}
 	// The tree is cloned because it comes from the caller, who may
 	// be holding it as another group's tree.
+	if err := c.validateCredentials(tree); err != nil {
+		return nil, err
+	}
 	tree = tree.Clone()
 	g := &Group{
-		CipherSuite: cs,
-		Context:     info.GroupContext,
-		Tree:        tree,
-		schedule:    schedule,
-		Index:       index,
-		Secrets:     private,
-		client:      c,
-		interim:     interim,
-		keys:        newSecretTree(cs, tree.Size(), schedule.EncryptionSecret),
-		proposals:   make(map[string]*AuthenticatedContent),
-		updates:     make(map[string][]byte),
-		resumption:  map[uint64][]byte{info.GroupContext.Epoch: schedule.ResumptionPSK},
-		prior:       old,
-		resumed:     resumed,
+		CipherSuite:   cs,
+		Context:       info.GroupContext,
+		Tree:          tree,
+		schedule:      schedule,
+		Index:         index,
+		Secrets:       private,
+		client:        c,
+		signaturePriv: bytes.Clone(c.SignaturePriv),
+		interim:       interim,
+		keys:          newSecretTree(cs, tree.Size(), schedule.EncryptionSecret),
+		proposals:     make(map[string]*AuthenticatedContent),
+		updates:       make(map[string]updateKeys),
+		resumption:    map[uint64][]byte{info.GroupContext.Epoch: schedule.ResumptionPSK},
+		prior:         old,
+		resumed:       resumed,
 	}
 	return g, nil
 }
@@ -445,7 +455,7 @@ func (g *Group) Protect(authenticatedData, plaintext []byte) (*Message, error) {
 		},
 		Auth: FramedContentAuthData{ContentType: ContentTypeApplication},
 	}
-	if err := c.Sign(cs, g.client.SignaturePriv, g.Context.Version, &g.Context); err != nil {
+	if err := c.Sign(cs, g.signaturePriv, g.Context.Version, &g.Context); err != nil {
 		return nil, err
 	}
 	ratchet, err := g.keys.ratchet(g.Index, ContentTypeApplication)
@@ -567,6 +577,20 @@ func (g *Group) AddProposal(c *AuthenticatedContent) error {
 			return err
 		}
 	}
+	if check := g.client.ValidateCredential; check != nil {
+		var leaf *LeafNode
+		switch p := c.Content.Proposal; p.Type {
+		case ProposalTypeAdd:
+			leaf = &p.Add.KeyPackage.LeafNode
+		case ProposalTypeUpdate:
+			leaf = &p.Update.LeafNode
+		}
+		if leaf != nil {
+			if err := check(&leaf.Credential, leaf.SignatureKey); err != nil {
+				return fmt.Errorf("mls: proposal credential: %w", err)
+			}
+		}
+	}
 	b, err := c.Ref(g.CipherSuite)
 	if err != nil {
 		return err
@@ -662,16 +686,17 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 	}
 
 	next := &Group{
-		CipherSuite: cs,
-		Context:     g.Context,
-		Tree:        g.Tree.Clone(),
-		Index:       g.Index,
-		client:      g.client,
-		proposals:   make(map[string]*AuthenticatedContent),
-		updates:     make(map[string][]byte),
-		resumption:  maps.Clone(g.resumption),
-		prior:       g.prior,
-		resumed:     g.resumed,
+		CipherSuite:   cs,
+		Context:       g.Context,
+		Tree:          g.Tree.Clone(),
+		Index:         g.Index,
+		client:        g.client,
+		signaturePriv: bytes.Clone(g.signaturePriv),
+		proposals:     make(map[string]*AuthenticatedContent),
+		updates:       make(map[string]updateKeys),
+		resumption:    maps.Clone(g.resumption),
+		prior:         g.prior,
+		resumed:       g.resumed,
 	}
 	next.Secrets = NewTreeSecrets(g.Index, g.Secrets.Leaf)
 	maps.Copy(next.Secrets.Secrets, g.Secrets.Secrets)
@@ -705,7 +730,8 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 		if !ok {
 			return nil, ErrBadTreeKEM
 		}
-		next.Secrets = NewTreeSecrets(g.Index, priv)
+		next.Secrets = NewTreeSecrets(g.Index, priv.encryption)
+		next.signaturePriv = bytes.Clone(priv.signature)
 	}
 
 	// The path secrets are encrypted under a provisional group
@@ -772,6 +798,9 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 	next.keys = newSecretTree(cs, next.Tree.Size(), next.schedule.EncryptionSecret)
 	next.resumption[next.Context.Epoch] = next.schedule.ResumptionPSK
 	if err := next.Secrets.Consistent(cs, next.Tree); err != nil {
+		return nil, err
+	}
+	if err := next.client.validateCredentials(next.Tree); err != nil {
 		return nil, err
 	}
 	return next, nil
@@ -864,4 +893,9 @@ func (g *Group) apply(proposals []proposal) (*changes, error) {
 		}
 	}
 	return &ch, nil
+}
+
+type updateKeys struct {
+	encryption []byte
+	signature  []byte
 }

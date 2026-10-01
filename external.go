@@ -80,16 +80,20 @@ func (c *Client) JoinExternal(info *GroupInfo, tree RatchetTree, psks []PreShare
 	// exists to be committed into. The init secret is the one the
 	// joiner just sent, which stands in for the one the group
 	// derived. See RFC 9420, Section 8.3.
+	if err := c.validateCredentials(tree); err != nil {
+		return nil, nil, err
+	}
 	g := &Group{
-		CipherSuite: cs,
-		Context:     info.GroupContext,
-		Tree:        tree.Clone(),
-		schedule:    &keySchedule{CipherSuite: cs, InitSecret: initSecret},
-		client:      c,
-		interim:     interim,
-		proposals:   make(map[string]*AuthenticatedContent),
-		updates:     make(map[string][]byte),
-		resumption:  make(map[uint64][]byte),
+		CipherSuite:   cs,
+		Context:       info.GroupContext,
+		Tree:          tree.Clone(),
+		schedule:      &keySchedule{CipherSuite: cs, InitSecret: initSecret},
+		client:        c,
+		signaturePriv: bytes.Clone(c.SignaturePriv),
+		interim:       interim,
+		proposals:     make(map[string]*AuthenticatedContent),
+		updates:       make(map[string]updateKeys),
+		resumption:    make(map[uint64][]byte),
 	}
 
 	// The joiner is not in g.Tree yet: commit places it in the
@@ -220,7 +224,7 @@ func (g *Group) GroupInfo() (*Message, error) {
 	if err := info.Extensions.Set(ExtensionTypeExternalPub, &ExternalPub{ExternalPub: pub}); err != nil {
 		return nil, err
 	}
-	if err := info.Sign(g.client.SignaturePriv); err != nil {
+	if err := info.Sign(g.signaturePriv); err != nil {
 		return nil, err
 	}
 	return &Message{Version: g.Context.Version, WireFormat: WireFormatGroupInfo, GroupInfo: info}, nil

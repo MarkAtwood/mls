@@ -12,8 +12,8 @@ import (
 // the leaf the rotation installs.
 func stageUpdate(t *testing.T, a, b *Group) *LeafNode {
 	t.Helper()
-	leaf, encPriv, _ := rotate(t, b)
-	m, err := b.ProposeUpdate(leaf, encPriv)
+	leaf, encPriv, sigPriv := rotate(t, b)
+	m, err := b.ProposeUpdateKeys(leaf, encPriv, sigPriv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +58,8 @@ func TestStagedUpdateLatest(t *testing.T) {
 // could not process.
 func TestStagedUpdateEarlier(t *testing.T) {
 	a, b, c := threeMember(t)
-	leaf, encPriv, _ := rotate(t, b)
-	m, err := b.ProposeUpdate(leaf, encPriv)
+	leaf, encPriv, sigPriv := rotate(t, b)
+	m, err := b.ProposeUpdateKeys(leaf, encPriv, sigPriv)
 	if err != nil {
 		t.Fatal(err)
 	}

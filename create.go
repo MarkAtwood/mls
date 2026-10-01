@@ -69,6 +69,9 @@ func NewClient(cs CipherSuite, cred Credential, lifetime time.Duration) (*Client
 // epoch to derive it from. See RFC 9420, Section 11.
 func (c *Client) NewGroup(groupID []byte, extensions Extensions) (*Group, error) {
 	cs := c.CipherSuite
+	if err := c.validateCredentials(RatchetTree{{Type: NodeTypeLeaf, Leaf: &c.KeyPackage.LeafNode}}); err != nil {
+		return nil, err
+	}
 	tree := RatchetTree{{Type: NodeTypeLeaf, Leaf: new(c.KeyPackage.LeafNode)}}
 	root, err := tree.RootHash(cs)
 	if err != nil {
@@ -83,12 +86,13 @@ func (c *Client) NewGroup(groupID []byte, extensions Extensions) (*Group, error)
 			TreeHash:    root,
 			Extensions:  extensions,
 		},
-		Tree:       tree,
-		Secrets:    NewTreeSecrets(0, c.EncryptionPriv),
-		client:     c,
-		proposals:  make(map[string]*AuthenticatedContent),
-		updates:    make(map[string][]byte),
-		resumption: make(map[uint64][]byte),
+		Tree:          tree,
+		Secrets:       NewTreeSecrets(0, c.EncryptionPriv),
+		client:        c,
+		signaturePriv: bytes.Clone(c.SignaturePriv),
+		proposals:     make(map[string]*AuthenticatedContent),
+		updates:       make(map[string]updateKeys),
+		resumption:    make(map[uint64][]byte),
 	}
 	epochSecret := make([]byte, cs.HashSize())
 	if _, err := rand.Read(epochSecret); err != nil {
@@ -131,7 +135,7 @@ func (g *Group) Propose(p *Proposal) (*Message, error) {
 		},
 		Auth: FramedContentAuthData{ContentType: ContentTypeProposal},
 	}
-	if err := c.Sign(g.CipherSuite, g.client.SignaturePriv, g.Context.Version, &g.Context); err != nil {
+	if err := c.Sign(g.CipherSuite, g.signaturePriv, g.Context.Version, &g.Context); err != nil {
 		return nil, err
 	}
 	if err := g.AddProposal(c); err != nil {
@@ -205,15 +209,24 @@ func (g *Group) frame(c *AuthenticatedContent) (*Message, error) {
 // the proposer holds the matching private key.
 //
 // The leaf must have source update and must be signed over the group
-// ID and the member's own leaf index. Rotating the signature key and
-// the credential along with the encryption key is what recovers from
-// a compromised signature key.
+// ID and the member's own leaf index. Its signature key must remain
+// unchanged. Use ProposeUpdateKeys to rotate the signature key too.
 //
 // A commit must not carry its sender's own update, so a member with
 // an update outstanding drops it when it commits.
 func (g *Group) ProposeUpdate(leaf *LeafNode, encPriv []byte) (*Message, error) {
+	return g.ProposeUpdateKeys(leaf, encPriv, g.signaturePriv)
+}
+
+// ProposeUpdateKeys proposes a leaf update and retains both private keys.
+// The signature key becomes active only in the successor that accepts this
+// update. Other groups and prior epochs keep their own signing keys.
+func (g *Group) ProposeUpdateKeys(leaf *LeafNode, encPriv, sigPriv []byte) (*Message, error) {
 	if leaf.Source != LeafNodeSourceUpdate {
 		return nil, ErrBadLeafNodeSource
+	}
+	if err := g.client.validateCredentials(RatchetTree{{Type: NodeTypeLeaf, Leaf: leaf}}); err != nil {
+		return nil, err
 	}
 	pub, err := g.CipherSuite.PublicKey(encPriv)
 	if err != nil {
@@ -222,11 +235,19 @@ func (g *Group) ProposeUpdate(leaf *LeafNode, encPriv []byte) (*Message, error) 
 	if !bytes.Equal(pub, leaf.EncryptionKey) {
 		return nil, ErrBadTreeKEM
 	}
+	// Verify possession without depending on the signature key encoding.
+	sig, err := g.CipherSuite.SignWithLabel(sigPriv, "UpdateKey", nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.CipherSuite.VerifyWithLabel(leaf.SignatureKey, "UpdateKey", nil, sig); err != nil {
+		return nil, err
+	}
 	m, err := g.Propose(&Proposal{Type: ProposalTypeUpdate, Update: &Update{LeafNode: *leaf}})
 	if err != nil {
 		return nil, err
 	}
-	g.updates[string(leaf.EncryptionKey)] = encPriv
+	g.updates[string(leaf.EncryptionKey)] = updateKeys{bytes.Clone(encPriv), bytes.Clone(sigPriv)}
 	return m, nil
 }
 
@@ -414,16 +435,17 @@ func (g *Group) commit(extra []*Proposal, sender SenderType) (*Group, *Message, 
 	}
 
 	next := &Group{
-		CipherSuite: cs,
-		Context:     g.Context,
-		Tree:        g.Tree.Clone(),
-		Index:       g.Index,
-		client:      g.client,
-		proposals:   make(map[string]*AuthenticatedContent),
-		updates:     make(map[string][]byte),
-		resumption:  maps.Clone(g.resumption),
-		prior:       g.prior,
-		resumed:     g.resumed,
+		CipherSuite:   cs,
+		Context:       g.Context,
+		Tree:          g.Tree.Clone(),
+		Index:         g.Index,
+		client:        g.client,
+		signaturePriv: bytes.Clone(g.signaturePriv),
+		proposals:     make(map[string]*AuthenticatedContent),
+		updates:       make(map[string]updateKeys),
+		resumption:    maps.Clone(g.resumption),
+		prior:         g.prior,
+		resumed:       g.resumed,
 	}
 	ch, err := next.apply(proposals)
 	if err != nil {
@@ -450,7 +472,7 @@ func (g *Group) commit(extra []*Proposal, sender SenderType) (*Group, *Message, 
 	if _, err := rand.Read(leafSecret); err != nil {
 		return nil, nil, nil, err
 	}
-	path, secrets, commitSecret, err := next.Tree.CreateUpdatePath(cs, next.Index, leafSecret, g.client.SignaturePriv, &next.Context, ch.added)
+	path, secrets, commitSecret, err := next.Tree.CreateUpdatePath(cs, next.Index, leafSecret, g.signaturePriv, &next.Context, ch.added)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -473,7 +495,7 @@ func (g *Group) commit(extra []*Proposal, sender SenderType) (*Group, *Message, 
 		},
 		Auth: FramedContentAuthData{ContentType: ContentTypeCommit},
 	}
-	if err := c.Sign(cs, g.client.SignaturePriv, g.Context.Version, &g.Context); err != nil {
+	if err := c.Sign(cs, g.signaturePriv, g.Context.Version, &g.Context); err != nil {
 		return nil, nil, nil, err
 	}
 	if next.Context.ConfirmedTranscriptHash, err = cs.ConfirmedTranscriptHash(g.interim, c); err != nil {
@@ -499,6 +521,9 @@ func (g *Group) commit(extra []*Proposal, sender SenderType) (*Group, *Message, 
 	next.keys = newSecretTree(cs, next.Tree.Size(), next.schedule.EncryptionSecret)
 	next.resumption[next.Context.Epoch] = next.schedule.ResumptionPSK
 
+	if err := next.client.validateCredentials(next.Tree); err != nil {
+		return nil, nil, nil, err
+	}
 	msg, err := g.frame(c)
 	if err != nil {
 		return nil, nil, nil, err
@@ -527,7 +552,7 @@ func (g *Group) welcome(confirmationTag []byte, proposals []proposal, added []Le
 	if err := info.Extensions.Set(ExtensionTypeRatchetTree, &g.Tree); err != nil {
 		return nil, err
 	}
-	if err := info.Sign(g.client.SignaturePriv); err != nil {
+	if err := info.Sign(g.signaturePriv); err != nil {
 		return nil, err
 	}
 	w := &Welcome{CipherSuite: cs}

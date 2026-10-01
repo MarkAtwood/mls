@@ -52,7 +52,7 @@ func TestProposeUpdate(t *testing.T) {
 	}
 
 	leaf, encPriv, sigPriv := rotate(t, gb)
-	prop, err := gb.ProposeUpdate(leaf, encPriv)
+	prop, err := gb.ProposeUpdateKeys(leaf, encPriv, sigPriv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,16 @@ func TestProposeUpdate(t *testing.T) {
 	}
 
 	// The rotated keys must be the ones that work from here on.
-	bob.SignaturePriv = sigPriv
+	if bytes.Equal(bob.SignaturePriv, sigPriv) {
+		t.Fatal("rotation mutated shared client")
+	}
+	oldMessage, err := gb.Protect(nil, []byte("old epoch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ga.Unprotect(send(t, oldMessage)); err != nil {
+		t.Fatalf("old epoch signer changed: %v", err)
+	}
 	msg, err := gb2.Protect(nil, []byte("hello"))
 	if err != nil {
 		t.Fatal(err)
@@ -109,12 +118,12 @@ func TestProposeUpdateErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, encPriv, _ := rotate(t, gb)
+	leaf, encPriv, sigPriv := rotate(t, gb)
 
 	t.Run("source", func(t *testing.T) {
 		bad := *leaf
 		bad.Source = LeafNodeSourceCommit
-		if _, err := gb.ProposeUpdate(&bad, encPriv); !errors.Is(err, ErrBadLeafNodeSource) {
+		if _, err := gb.ProposeUpdateKeys(&bad, encPriv, sigPriv); !errors.Is(err, ErrBadLeafNodeSource) {
 			t.Errorf("got %v, want %v", err, ErrBadLeafNodeSource)
 		}
 	})
@@ -123,7 +132,7 @@ func TestProposeUpdateErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := gb.ProposeUpdate(leaf, other); !errors.Is(err, ErrBadTreeKEM) {
+		if _, err := gb.ProposeUpdateKeys(leaf, other, sigPriv); !errors.Is(err, ErrBadTreeKEM) {
 			t.Errorf("got %v, want %v", err, ErrBadTreeKEM)
 		}
 	})
@@ -171,8 +180,8 @@ func TestCommitDropsOwnUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, encPriv, _ := rotate(t, gb)
-	if _, err := gb.ProposeUpdate(leaf, encPriv); err != nil {
+	leaf, encPriv, sigPriv := rotate(t, gb)
+	if _, err := gb.ProposeUpdateKeys(leaf, encPriv, sigPriv); err != nil {
 		t.Fatal(err)
 	}
 	gb2, commit, _, err := gb.Commit(nil)

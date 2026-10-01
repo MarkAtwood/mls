@@ -82,7 +82,7 @@ func pathlessCommit(t *testing.T, g *Group, ps []*Proposal) *Message {
 		Index:       g.Index,
 		client:      g.client,
 		proposals:   make(map[string]*AuthenticatedContent),
-		updates:     make(map[string][]byte),
+		updates:     make(map[string]updateKeys),
 		resumption:  maps.Clone(g.resumption),
 	}
 	if _, err := next.apply(proposals); err != nil {
