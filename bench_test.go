@@ -92,6 +92,7 @@ func BenchmarkAdd(b *testing.B) {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			g, _ := benchGroup(b, cs, n)
 			newbie := newTestClient(b, cs, "newbie")
+			newbie.ReuseKeyPackage = true
 			p := []*Proposal{{Type: ProposalTypeAdd, Add: &Add{KeyPackage: *newbie.KeyPackage}}}
 			b.ReportAllocs()
 			for b.Loop() {
@@ -111,6 +112,7 @@ func BenchmarkJoin(b *testing.B) {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			g, _ := benchGroup(b, cs, n)
 			newbie := newTestClient(b, cs, "newbie")
+			newbie.ReuseKeyPackage = true
 			_, _, w, err := g.Commit([]*Proposal{{Type: ProposalTypeAdd, Add: &Add{KeyPackage: *newbie.KeyPackage}}})
 			if err != nil {
 				b.Fatal(err)

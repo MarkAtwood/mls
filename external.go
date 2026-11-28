@@ -92,7 +92,7 @@ func (c *Client) JoinExternal(info *GroupInfo, tree RatchetTree, psks []PreShare
 		signaturePriv: bytes.Clone(c.SignaturePriv),
 		interim:       interim,
 		proposals:     make(map[string]*AuthenticatedContent),
-		updates:       make(map[string]updateKeys),
+		updates:       make(map[updateKey]updateKeys),
 		resumption:    make(map[uint64][]byte),
 	}
 
@@ -204,6 +204,9 @@ func (t RatchetTree) externalProposalsOK(commit *Commit, cred *Credential, same 
 // join ends the epoch it describes.
 // See RFC 9420, Section 12.4.3.2.
 func (g *Group) GroupInfo() (*Message, error) {
+	if g.reinit != nil {
+		return nil, ErrReinitialized
+	}
 	cs := g.CipherSuite
 	tag, err := cs.ConfirmationTag(g.schedule.ConfirmationKey, g.Context.ConfirmedTranscriptHash)
 	if err != nil {

@@ -84,6 +84,7 @@ func TestReinit(t *testing.T) {
 	// did not commit the Reinit. The others fetch new key
 	// packages, since the successor may use a new cipher suite.
 	bob2 := newTestClient(t, cs, "bob")
+	bob2.ReuseKeyPackage = true
 	alice2 := newTestClient(t, cs, "alice")
 	carol2 := newTestClient(t, cs, "carol")
 	next, welcome, err := gc2.Reinitialize(carol2, []*KeyPackage{alice2.KeyPackage, bob2.KeyPackage})

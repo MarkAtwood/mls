@@ -80,6 +80,13 @@ type Client struct {
 	// including an external commit, are always public, since their
 	// senders hold no keys to encrypt them with.
 	PublicHandshake bool
+
+	// ReuseKeyPackage keeps [Client.InitPriv] after [Client.Join] or
+	// [Client.Resume] succeeds. By default Join clears InitPriv on
+	// success so a Welcome cannot be replayed (RFC 9420, Section 16.8);
+	// set ReuseKeyPackage only for a last-resort key package meant to
+	// be joined more than once.
+	ReuseKeyPackage bool
 }
 
 // A Group is a member's view of an MLS group at one epoch.
@@ -112,7 +119,7 @@ type Group struct {
 	keys          *secretTree
 	proposals     map[string]*AuthenticatedContent // by proposal reference
 	updated       map[LeafIndex]string             // reference of each leaf's latest staged update
-	updates       map[string]updateKeys            // private keys of one's own updates, by encryption public key
+	updates       map[updateKey]updateKeys         // private keys of one's own updates, by public keys
 	resumption    map[uint64][]byte                // resumption PSKs, by epoch
 	prior         *Group                           // the group this one was resumed from
 	resumed       *PreSharedKeyID                  // the key that links it to prior
@@ -148,6 +155,9 @@ func (c *Client) Join(w *Welcome, tree RatchetTree) (*Group, error) {
 // is the group the new one was resumed from, if any, whose resumption
 // keys the welcome may draw on; see [Client.Resume].
 func (c *Client) join(w *Welcome, tree RatchetTree, old *Group) (*Group, error) {
+	if len(c.InitPriv) == 0 {
+		return nil, ErrConsumed
+	}
 	cs := c.CipherSuite
 	if w.CipherSuite != cs {
 		return nil, ErrUnsupportedCipherSuite
@@ -285,10 +295,13 @@ func (c *Client) join(w *Welcome, tree RatchetTree, old *Group) (*Group, error) 
 		interim:       interim,
 		keys:          newSecretTree(cs, tree.Size(), schedule.EncryptionSecret),
 		proposals:     make(map[string]*AuthenticatedContent),
-		updates:       make(map[string]updateKeys),
+		updates:       make(map[updateKey]updateKeys),
 		resumption:    map[uint64][]byte{info.GroupContext.Epoch: schedule.ResumptionPSK},
 		prior:         old,
 		resumed:       resumed,
+	}
+	if !c.ReuseKeyPackage {
+		c.InitPriv = nil
 	}
 	return g, nil
 }
@@ -509,7 +522,9 @@ func (g *Group) sentBy(s Sender) int {
 //
 // On error Handle returns a nil group, and g remains usable. The keys
 // of a private message that decrypted are consumed even if its
-// content was then rejected.
+// content was then rejected; in that case Handle still returns the
+// authenticated content so the caller can inspect it or retry
+// [Group.ApplyCommit] once a missing proposal arrives.
 func (g *Group) Handle(m *Message) (*Group, *AuthenticatedContent, error) {
 	c, err := g.Unprotect(m)
 	if err != nil {
@@ -520,17 +535,17 @@ func (g *Group) Handle(m *Message) (*Group, *AuthenticatedContent, error) {
 		return g, c, nil
 	case ContentTypeProposal:
 		if err := g.AddProposal(c); err != nil {
-			return nil, nil, err
+			return nil, c, err
 		}
 		return g, c, nil
 	case ContentTypeCommit:
 		next, err := g.ApplyCommit(c)
 		if err != nil {
-			return nil, nil, err
+			return nil, c, err
 		}
 		return next, c, nil
 	}
-	return nil, nil, ErrNotCommit
+	return nil, c, ErrNotCommit
 }
 
 // AddProposal remembers a proposal so that a later commit can refer
@@ -693,7 +708,7 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 		client:        g.client,
 		signaturePriv: bytes.Clone(g.signaturePriv),
 		proposals:     make(map[string]*AuthenticatedContent),
-		updates:       make(map[string]updateKeys),
+		updates:       make(map[updateKey]updateKeys),
 		resumption:    maps.Clone(g.resumption),
 		prior:         g.prior,
 		resumed:       g.resumed,
@@ -717,16 +732,17 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 		sender = next.Tree.Add(new(LeafNode))
 	}
 	// A member the commit removes may find its leaf occupied again,
-	// by a client the same commit adds.
-	if next.Tree.Leaf(g.Index) == nil || slices.Contains(ch.added, g.Index) {
+	// by a client the same commit adds or by an external joiner
+	// that resyncs into it.
+	if next.Tree.Leaf(g.Index) == nil || slices.Contains(ch.added, g.Index) || (external && sender == g.Index) {
 		return nil, ErrRemoved
 	}
 	// An update the member itself proposed leaves a leaf whose
 	// encryption key only the member holds the private half of,
 	// kept by ProposeUpdate. Seat it before the path secrets are
 	// decrypted, which is what the committer encrypted to it.
-	if key := next.Tree.Leaf(g.Index).EncryptionKey; !bytes.Equal(key, g.Tree.Leaf(g.Index).EncryptionKey) {
-		priv, ok := g.updates[string(key)]
+	if leaf := next.Tree.Leaf(g.Index); !bytes.Equal(leaf.EncryptionKey, g.Tree.Leaf(g.Index).EncryptionKey) {
+		priv, ok := g.updates[updateKey{string(leaf.EncryptionKey), string(leaf.SignatureKey)}]
 		if !ok {
 			return nil, ErrBadTreeKEM
 		}
@@ -893,6 +909,11 @@ func (g *Group) apply(proposals []proposal) (*changes, error) {
 		}
 	}
 	return &ch, nil
+}
+
+type updateKey struct {
+	encryption string
+	signature  string
 }
 
 type updateKeys struct {

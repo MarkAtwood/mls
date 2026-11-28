@@ -122,8 +122,13 @@ func (t RatchetTree) validateLeaves(cs CipherSuite, ctx *GroupContext) error {
 func (t RatchetTree) validateProposals(ps []proposal, committer LeafIndex, ctx *GroupContext) error {
 	l := t.newProposalList(committer, ctx)
 	for _, p := range ps {
-		if p.Type == ProposalTypeRemove {
+		switch p.Type {
+		case ProposalTypeRemove:
 			l.removed[LeafIndex(p.Remove.Removed)] = true
+		case ProposalTypeUpdate:
+			if p.from.Type == SenderTypeMember {
+				l.updated[p.leaf()] = &p.Update.LeafNode
+			}
 		}
 	}
 	for _, p := range ps {
@@ -143,12 +148,14 @@ type proposalList struct {
 	tree      RatchetTree
 	committer LeafIndex
 	ctx       *GroupContext
-	removed   map[LeafIndex]bool // leaves the commit removes
-	touched   map[LeafIndex]bool // leaves an Update or Remove applies to
-	keys      map[string]bool    // keys the Adds and Updates bring in
-	psks      map[string]bool    // encoded PreSharedKeyIDs
-	exts      bool               // the list has a group_context_extensions proposal
-	reinit    bool               // the list has a reinit proposal
+	removed   map[LeafIndex]bool      // leaves the commit removes
+	updated   map[LeafIndex]*LeafNode // leaves the commit updates
+	touched   map[LeafIndex]bool      // leaves an Update or Remove applies to
+	encKeys   map[string]bool         // encryption keys the Adds and Updates bring in
+	sigKeys   map[string]bool         // signature keys the Adds and Updates bring in
+	psks      map[string]bool         // encoded PreSharedKeyIDs
+	exts      bool                    // the list has a group_context_extensions proposal
+	reinit    bool                    // the list has a reinit proposal
 	n         int
 }
 
@@ -158,8 +165,10 @@ func (t RatchetTree) newProposalList(committer LeafIndex, ctx *GroupContext) *pr
 		committer: committer,
 		ctx:       ctx,
 		removed:   make(map[LeafIndex]bool),
+		updated:   make(map[LeafIndex]*LeafNode),
 		touched:   make(map[LeafIndex]bool),
-		keys:      make(map[string]bool),
+		encKeys:   make(map[string]bool),
+		sigKeys:   make(map[string]bool),
 		psks:      make(map[string]bool),
 	}
 }
@@ -174,14 +183,15 @@ func (l *proposalList) add(p proposal) error {
 	switch p.Type {
 	case ProposalTypeUpdate:
 		l.touched[p.leaf()] = true
-		l.keys[string(p.Update.LeafNode.EncryptionKey)] = true
-		l.keys[string(p.Update.LeafNode.SignatureKey)] = true
+		l.updated[p.leaf()] = &p.Update.LeafNode
+		l.encKeys[string(p.Update.LeafNode.EncryptionKey)] = true
+		l.sigKeys[string(p.Update.LeafNode.SignatureKey)] = true
 	case ProposalTypeRemove:
 		l.touched[LeafIndex(p.Remove.Removed)] = true
 		l.removed[LeafIndex(p.Remove.Removed)] = true
 	case ProposalTypeAdd:
-		l.keys[string(p.Add.KeyPackage.LeafNode.EncryptionKey)] = true
-		l.keys[string(p.Add.KeyPackage.LeafNode.SignatureKey)] = true
+		l.encKeys[string(p.Add.KeyPackage.LeafNode.EncryptionKey)] = true
+		l.sigKeys[string(p.Add.KeyPackage.LeafNode.SignatureKey)] = true
 	case ProposalTypePreSharedKey:
 		b, err := Marshal(&p.PreSharedKey.PSK)
 		if err != nil {
@@ -221,7 +231,7 @@ func (l *proposalList) check(p proposal) error {
 		// one another. Each is checked against the rest of the
 		// tree when it is applied.
 		n := &p.Update.LeafNode
-		if l.keys[string(n.EncryptionKey)] || l.keys[string(n.SignatureKey)] {
+		if l.encKeys[string(n.EncryptionKey)] || l.sigKeys[string(n.SignatureKey)] {
 			return fmt.Errorf("%w: two proposals bring in the same key", ErrProposalList)
 		}
 
@@ -239,7 +249,7 @@ func (l *proposalList) check(p proposal) error {
 		// signature key, which is the comparison Section 12.2
 		// leaves to the application.
 		n := &p.Add.KeyPackage.LeafNode
-		if l.keys[string(n.EncryptionKey)] || l.keys[string(n.SignatureKey)] {
+		if l.encKeys[string(n.EncryptionKey)] || l.sigKeys[string(n.SignatureKey)] {
 			return fmt.Errorf("%w: two proposals bring in the same key", ErrProposalList)
 		}
 		for i, m := range l.tree.Members() {
@@ -268,7 +278,8 @@ func (l *proposalList) check(p proposal) error {
 		// Section 11.1: the members already in the group must
 		// meet whatever the proposal requires of them, since
 		// nothing else will check them again. A member the
-		// commit removes is no longer among them (Section
+		// commit removes is no longer among them, and one the
+		// commit updates is judged by its new leaf (Section
 		// 12.1.7).
 		var req RequiredCapabilities
 		ok, err := p.GroupContextExtensions.Extensions.Decode(ExtensionTypeRequiredCapabilities, &req)
@@ -279,7 +290,13 @@ func (l *proposalList) check(p proposal) error {
 			break
 		}
 		for i, n := range l.tree.Members() {
-			if !l.removed[i] && !req.Supported(&n.Capabilities) {
+			if l.removed[i] {
+				continue
+			}
+			if u := l.updated[i]; u != nil {
+				n = u
+			}
+			if !req.Supported(&n.Capabilities) {
 				return fmt.Errorf("%w: leaf %d does not meet the required capabilities", ErrProposalList, i)
 			}
 		}

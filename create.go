@@ -91,7 +91,7 @@ func (c *Client) NewGroup(groupID []byte, extensions Extensions) (*Group, error)
 		client:        c,
 		signaturePriv: bytes.Clone(c.SignaturePriv),
 		proposals:     make(map[string]*AuthenticatedContent),
-		updates:       make(map[string]updateKeys),
+		updates:       make(map[updateKey]updateKeys),
 		resumption:    make(map[uint64][]byte),
 	}
 	epochSecret := make([]byte, cs.HashSize())
@@ -247,7 +247,7 @@ func (g *Group) ProposeUpdateKeys(leaf *LeafNode, encPriv, sigPriv []byte) (*Mes
 	if err != nil {
 		return nil, err
 	}
-	g.updates[string(leaf.EncryptionKey)] = updateKeys{bytes.Clone(encPriv), bytes.Clone(sigPriv)}
+	g.updates[updateKey{string(leaf.EncryptionKey), string(leaf.SignatureKey)}] = updateKeys{bytes.Clone(encPriv), bytes.Clone(sigPriv)}
 	return m, nil
 }
 
@@ -292,7 +292,30 @@ func (g *Group) staged(extra []*Proposal, from Sender) ([]*AuthenticatedContent,
 		}
 	}
 	ctx := g.Context
+	now := time.Now()
+	stageUpdates := func(tree RatchetTree, gce *GroupContextExtensions) {
+		clear(l.updated)
+		gceCtx := ctx
+		gceCtx.Extensions = gce.Extensions
+		for i, ref := range g.updated {
+			if i == g.Index || l.removed[i] {
+				continue
+			}
+			c := g.proposals[ref]
+			p := proposal{c.Content.Proposal, c.Content.Sender}
+			if g.usable(p, tree, &gceCtx, now) == nil {
+				l.updated[i] = &p.Update.LeafNode
+			}
+		}
+	}
 	for _, p := range extra {
+		if p.Type == ProposalTypeGroupContextExtensions {
+			t := g.Tree.Clone()
+			for i := range l.removed {
+				t.Remove(i)
+			}
+			stageUpdates(t, p.GroupContextExtensions)
+		}
 		if err := l.add(proposal{p, from}); err != nil {
 			return nil, err
 		}
@@ -318,7 +341,6 @@ func (g *Group) staged(extra []*Proposal, from Sender) ([]*AuthenticatedContent,
 	// Leaves entering the tree are checked against the tree as the
 	// removals leave it, which is the order apply works in.
 	var tree RatchetTree
-	now := time.Now()
 	out := make([]*AuthenticatedContent, 0, len(refs))
 	for _, ref := range refs {
 		c := g.proposals[ref]
@@ -332,6 +354,9 @@ func (g *Group) staged(extra []*Proposal, from Sender) ([]*AuthenticatedContent,
 			for i := range l.removed {
 				tree.Remove(i)
 			}
+		}
+		if p.Type == ProposalTypeGroupContextExtensions {
+			stageUpdates(tree, p.GroupContextExtensions)
 		}
 		if g.usable(p, tree, &ctx, now) != nil || l.add(p) != nil {
 			continue
@@ -442,7 +467,7 @@ func (g *Group) commit(extra []*Proposal, sender SenderType) (*Group, *Message, 
 		client:        g.client,
 		signaturePriv: bytes.Clone(g.signaturePriv),
 		proposals:     make(map[string]*AuthenticatedContent),
-		updates:       make(map[string]updateKeys),
+		updates:       make(map[updateKey]updateKeys),
 		resumption:    maps.Clone(g.resumption),
 		prior:         g.prior,
 		resumed:       g.resumed,

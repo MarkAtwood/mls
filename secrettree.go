@@ -36,38 +36,61 @@ func newSecretTree(cs CipherSuite, n LeafIndex, encryptionSecret []byte) *secret
 }
 
 // secret returns the secret at x, deriving it from its ancestors and
-// deleting each secret it consumes on the way down.
+// deleting each secret it consumes on the way down. If a derivation
+// fails, t.secrets is left unchanged.
 func (t *secretTree) secret(x NodeIndex) ([]byte, error) {
-	if s, ok := t.secrets[x]; ok {
-		delete(t.secrets, x)
-		if s == nil {
+	r := root(t.n)
+	var path []NodeIndex
+	cur := x
+	var s []byte
+	for {
+		var ok bool
+		if s, ok = t.secrets[cur]; ok {
+			if s == nil {
+				return nil, ErrConsumed
+			}
+			break
+		}
+		if cur == r {
 			return nil, ErrConsumed
 		}
+		path = append(path, cur)
+		cur = cur.parent()
+	}
+	if len(path) == 0 {
+		delete(t.secrets, x)
 		return s, nil
 	}
-	if x == root(t.n) {
-		return nil, ErrConsumed
-	}
-	p, err := t.secret(x.parent())
-	if err != nil {
-		return nil, err
-	}
 	nh := uint16(t.cs.HashSize())
-	left, err := t.cs.ExpandWithLabel(p, "tree", []byte("left"), nh)
-	if err != nil {
-		return nil, err
+	type sibSecret struct {
+		node   NodeIndex
+		secret []byte
 	}
-	right, err := t.cs.ExpandWithLabel(p, "tree", []byte("right"), nh)
-	if err != nil {
-		return nil, err
+	siblings := make([]sibSecret, 0, len(path))
+	p := s
+	for i := len(path) - 1; i >= 0; i-- {
+		child := path[i]
+		left, err := t.cs.ExpandWithLabel(p, "tree", []byte("left"), nh)
+		if err != nil {
+			return nil, err
+		}
+		right, err := t.cs.ExpandWithLabel(p, "tree", []byte("right"), nh)
+		if err != nil {
+			return nil, err
+		}
+		if sib := child.sibling(); sib < child {
+			siblings = append(siblings, sibSecret{sib, left})
+			p = right
+		} else {
+			siblings = append(siblings, sibSecret{sib, right})
+			p = left
+		}
 	}
-	if sib := x.sibling(); sib < x {
-		t.secrets[sib] = left
-		return right, nil
-	} else {
-		t.secrets[sib] = right
-		return left, nil
+	delete(t.secrets, cur)
+	for _, ss := range siblings {
+		t.secrets[ss.node] = ss.secret
 	}
+	return p, nil
 }
 
 // ratchet returns the hash ratchet that protects messages of the
@@ -152,6 +175,7 @@ func (r *ratchet) Next() (key, nonce []byte, err error) {
 		return nil, nil, err
 	}
 	r.secret, r.generation = next, gen+1
+	r.evictSkipped()
 	return key, nonce, nil
 }
 
@@ -185,7 +209,8 @@ func (r *ratchet) Key(generation uint32) (key, nonce []byte, consume func(), err
 	if generation-r.generation > maxGenerationJump {
 		return nil, nil, nil, ErrGenerationJump
 	}
-	ahead := &ratchet{cs: r.cs, secret: r.secret, generation: r.generation}
+	startGen := r.generation
+	ahead := &ratchet{cs: r.cs, secret: r.secret, generation: startGen}
 	var skipped []keyNonce
 	for {
 		key, nonce, err := ahead.Next()
@@ -193,7 +218,7 @@ func (r *ratchet) Key(generation uint32) (key, nonce []byte, consume func(), err
 			return nil, nil, nil, err
 		}
 		if ahead.generation == generation+1 {
-			return key, nonce, func() { r.skip(skipped, ahead) }, nil
+			return key, nonce, func() { r.skip(startGen, skipped, ahead) }, nil
 		}
 		skipped = append(skipped, keyNonce{key, nonce})
 	}
@@ -201,15 +226,25 @@ func (r *ratchet) Key(generation uint32) (key, nonce []byte, consume func(), err
 
 // skip moves r to ahead, keeping the keys of the generations in
 // between, which are skipped in order, and dropping any kept keys
-// that have fallen more than maxGenerationJump behind.
-func (r *ratchet) skip(skipped []keyNonce, ahead *ratchet) {
+// that have fallen more than maxGenerationJump behind. If r has
+// already moved past startGen, skip does nothing.
+func (r *ratchet) skip(startGen uint32, skipped []keyNonce, ahead *ratchet) {
+	if r.generation != startGen {
+		return
+	}
 	if r.skipped == nil && len(skipped) > 0 {
 		r.skipped = make(map[uint32]keyNonce)
 	}
 	for i, kn := range skipped {
-		r.skipped[r.generation+uint32(i)] = kn
+		r.skipped[startGen+uint32(i)] = kn
 	}
 	r.secret, r.generation = ahead.secret, ahead.generation
+	r.evictSkipped()
+}
+
+// evictSkipped drops any kept keys that have fallen more than
+// maxGenerationJump behind the ratchet's current generation.
+func (r *ratchet) evictSkipped() {
 	for g := range r.skipped {
 		if r.generation-g > maxGenerationJump {
 			delete(r.skipped, g)
