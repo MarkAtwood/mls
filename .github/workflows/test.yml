@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [FuzzMessage, FuzzKeyPackage, FuzzRatchetTree, FuzzWelcome, FuzzGroupInfo, FuzzProposal, FuzzProposalList, FuzzTreeVerify, FuzzUnprotect]
+        target: [FuzzMessage, FuzzKeyPackage, FuzzRatchetTree, FuzzWelcome, FuzzGroupInfo, FuzzProposal, FuzzProposalList, FuzzTreeVerify, FuzzUnprotect, FuzzUnmarshalGroupState]
         pkg: [.]
         include:
           - target: FuzzCredential
