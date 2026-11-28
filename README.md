@@ -32,14 +32,20 @@ BSD license, in each package's LICENSE file.
 
 ## State
 
-Complete for all seven cipher suites. The wire format covers every
+Complete for all seven RFC 9420 cipher suites, plus the eleven
+provisional post-quantum cipher suites of
+`draft-ietf-mls-pq-ciphersuites-06`. The wire format covers every
 structure in RFC 9420, and above it the package implements the cipher
 suites (over the Go 1.27 `crypto/hpke` package, and for X448 an
 internal HPKE), the key schedule, the secret tree and its
 ratchets, transcript hashes, signatures and hash references, message
 framing and protection, the ratchet tree with its hashes and parent
 hashes, TreeKEM update paths, the group state machine, external joins,
-external proposals, reinitialization and branching.
+external proposals, reinitialization and branching. Applications
+authenticate credentials with `Client.ValidateCredential`, rotate both
+encryption and signature keys with `Group.ProposeUpdateKeys`, and
+persist an epoch's private state with `Group.MarshalState` and
+`UnmarshalGroupState`.
 
 ```go
 alice, err := mls.NewClient(cs, cred, 24*time.Hour)
@@ -59,10 +65,19 @@ the standard library exposes only through HPKE, so that one algorithm
 comes from `golang.org/x/crypto/chacha20poly1305`; everything else is
 stdlib.
 
+The eleven post-quantum suites of `draft-ietf-mls-pq-ciphersuites-06`
+are also implemented, using ML-KEM and hybrid KEMs from `crypto/hpke`
+and ML-DSA from `crypto/mldsa`. Because IANA has not assigned code
+points, they use provisional values (OpenMLS's code points, plus
+`0xF003`–`0xF005` for the MLKEM768-P256 and MLKEM1024-P384 suites)
+that will change once standardized.
+
 In FIPS 140-3 mode (`GODEBUG=fips140=on`, or a `GOFIPS140` build such
 as the certified `v1.0.0` module), only suites 2, 5 and 7 (P-256,
-P-521, P-384) are supported; the X25519 suites 1 and 3 and the X448
-suites 4 and 6 report `ErrUnsupportedCipherSuite`.
+P-521, P-384) and the post-quantum suites that use neither X25519 nor
+ChaCha20-Poly1305 are supported; the X25519 suites 1 and 3 and the X448
+suites 4 and 6 report `ErrUnsupportedCipherSuite`, and under
+`GOFIPS140=v1.0.0` the ML-DSA suites do as well.
 `GODEBUG=fips140=only` is not supported: MLS derives its own AES-GCM
 nonces, which the Go module does not approve for encryption. See the
 package documentation.
@@ -92,7 +107,8 @@ two properties: decoding must not panic, and anything that decodes
 must re-encode to the bytes it came from. The second is the one that
 matters for security, because a structure with two encodings lets an
 attacker change the bytes a signature covers without changing the
-value it is checked against.
+value it is checked against. `FuzzUnmarshalGroupState` fuzzes the
+persisted group-state decoder.
 
     go test -fuzz FuzzMessage
 

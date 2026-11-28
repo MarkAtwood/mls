@@ -42,19 +42,31 @@
 // proposal, and so commits it, only if its [Client.ExternalProposal]
 // policy accepts it; by default it accepts provisioned senders and
 // refuses requests to be added. A member replaces
-// its own keys with [Group.ProposeUpdate], which keeps the new
-// encryption key so that the member can follow the commit that
+// its own keys with [Group.ProposeUpdate] (or [Group.ProposeUpdateKeys]
+// to rotate its signature key as well), which keeps the new
+// private keys so that the member can follow the commit that
 // applies it. A group ends either by losing its members or by being
 // reinitialized: see [Group.Reinit], [Group.Reinitialize],
-// [Group.Branch] and [Client.Resume].
+// [Group.Branch] and [Client.Resume]. Any member of a reinitialized
+// group may call [Group.Reinitialize]; if more than one does
+// concurrently, the application must pick one successor group.
 //
 // Processing a commit does not change the group it applies to:
 // [Group.Commit] and [Group.Handle] return the group's state in the
 // epoch that the commit begins, so a caller that has not yet
-// confirmed a commit can keep using the epoch it has. Within an
+// confirmed a commit can keep using the epoch it has. Per RFC 9420,
+// Section 14, publish a [Welcome] only after the delivery service
+// accepts the accompanying commit, so a joiner does not enter an
+// epoch the rest of the group never adopted. Within an
 // epoch, though, a Group is not immutable: protecting and
 // unprotecting messages advance its ratchets and proposals are
 // recorded in it, so a Group is not safe for concurrent use.
+//
+// An epoch's state can be persisted with [Group.MarshalState] and
+// restored with [UnmarshalGroupState]. The serialized state contains
+// private keys and ratchet state; store it encrypted and never roll
+// back to an earlier snapshot, which would reuse message keys and
+// break forward secrecy.
 //
 //	alice, err := mls.NewClient(cs, cred, 24*time.Hour)
 //	g, err := alice.NewGroup(groupID, nil)
