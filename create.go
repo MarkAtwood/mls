@@ -383,6 +383,9 @@ func (g *Group) usable(p proposal, tree RatchetTree, ctx *GroupContext, now time
 		if err := kp.Validate(now); err != nil {
 			return err
 		}
+		if !kp.LeafNode.Capabilities.supportsGroupContext(ctx) {
+			return ErrUnsupportedCapability
+		}
 		return tree.validateLeafInGroup(cs, &kp.LeafNode, tree.Size(), ctx, LeafNodeSourceKeyPackage)
 	case ProposalTypeUpdate:
 		old := g.Tree.Leaf(p.leaf())

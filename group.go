@@ -891,6 +891,12 @@ func (g *Group) apply(proposals []proposal) (*changes, error) {
 			if err := p.Add.KeyPackage.Validate(time.Time{}); err != nil {
 				return nil, err
 			}
+			// A new member must support every extension in
+			// the group context, including any this commit
+			// sets. See RFC 9420, Section 13.4.
+			if !p.Add.KeyPackage.LeafNode.Capabilities.supportsGroupContext(&g.Context) {
+				return nil, ErrUnsupportedCapability
+			}
 			leaf := new(p.Add.KeyPackage.LeafNode)
 			i := g.Tree.Add(leaf)
 			if err := g.Tree.validateLeafInGroup(g.CipherSuite, leaf, i, &g.Context, LeafNodeSourceKeyPackage); err != nil {

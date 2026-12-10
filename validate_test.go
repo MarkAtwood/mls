@@ -103,3 +103,41 @@ func TestCommitRejectsBadLeaf(t *testing.T) {
 		t.Errorf("Commit with an expired key package = %v, want %v", err, ErrExpired)
 	}
 }
+
+// A client adding a member checks that the member's capabilities list
+// every extension in the group context, the default types aside. See
+// RFC 9420, Section 13.4.
+func TestAddSupportsGroupContextExtensions(t *testing.T) {
+	cs := testSuite()
+	const custom ExtensionType = 0xff00
+	listing := func(name string) *Client {
+		c := newTestClient(t, cs, name)
+		c.KeyPackage.LeafNode.Capabilities.Extensions = []ExtensionType{custom}
+		if err := c.KeyPackage.LeafNode.Sign(cs, c.SignaturePriv, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.KeyPackage.Sign(c.SignaturePriv); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	alice, bob, carol := listing("alice"), newTestClient(t, cs, "bob"), listing("carol")
+	// external_senders is a default type, which no client lists.
+	exts := Extensions{{Type: custom, Data: []byte("on")}}
+	if err := exts.Set(ExtensionTypeExternalSenders, &ExternalSenders{}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := alice.NewGroup([]byte("group"), exts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(c *Client) *Proposal {
+		return &Proposal{Type: ProposalTypeAdd, Add: &Add{KeyPackage: *c.KeyPackage}}
+	}
+	if _, _, _, err := g.Commit([]*Proposal{add(bob)}); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Errorf("Commit adding a member lacking the group's extension = %v, want %v", err, ErrUnsupportedCapability)
+	}
+	if _, _, _, err := g.Commit([]*Proposal{add(carol)}); err != nil {
+		t.Errorf("Commit adding a member listing the group's extension: %v", err)
+	}
+}

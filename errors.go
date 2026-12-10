@@ -172,8 +172,9 @@ var ErrExpired = errors.New("mls: key package has expired")
 var ErrDuplicateLeafKey = errors.New("mls: leaf node key is already in use")
 
 // ErrUnsupportedCapability is reported for a leaf node that does not
-// support what it must: an extension it carries, a credential type
-// another member uses, or the group's required capabilities.
+// support what it must: an extension it or the group context
+// carries, a credential type another member uses, or the group's
+// required capabilities.
 // See RFC 9420, Section 7.3.
 var ErrUnsupportedCapability = errors.New("mls: unsupported capability")
 
