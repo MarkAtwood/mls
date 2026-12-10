@@ -209,8 +209,9 @@ func (g *Group) frame(c *AuthenticatedContent) (*Message, error) {
 // the proposer holds the matching private key.
 //
 // The leaf must have source update and must be signed over the group
-// ID and the member's own leaf index. Its signature key must remain
-// unchanged. Use ProposeUpdateKeys to rotate the signature key too.
+// ID and the member's own leaf index; a signature that does not
+// verify is reported as [ErrBadSignature]. Its signature key must
+// remain unchanged. Use ProposeUpdateKeys to rotate the signature key too.
 //
 // A commit must not carry its sender's own update, so a member with
 // an update outstanding drops it when it commits.
@@ -224,6 +225,11 @@ func (g *Group) ProposeUpdate(leaf *LeafNode, encPriv []byte) (*Message, error) 
 func (g *Group) ProposeUpdateKeys(leaf *LeafNode, encPriv, sigPriv []byte) (*Message, error) {
 	if leaf.Source != LeafNodeSourceUpdate {
 		return nil, ErrBadLeafNodeSource
+	}
+	// Every receiver checks the signature (RFC 9420, Section 7.3),
+	// so a leaf whose signature fails would only be refused.
+	if err := leaf.Verify(g.CipherSuite, g.Context.GroupID, g.Index); err != nil {
+		return nil, err
 	}
 	if err := g.client.validateCredentials(RatchetTree{{Type: NodeTypeLeaf, Leaf: leaf}}); err != nil {
 		return nil, err

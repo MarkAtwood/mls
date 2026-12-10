@@ -137,6 +137,27 @@ func TestProposeUpdateErrors(t *testing.T) {
 		}
 	})
 
+	// Every receiver would refuse a leaf whose signature does not
+	// verify over the group and the member's own leaf, so it is
+	// not sent. See RFC 9420, Section 7.3.
+	t.Run("bad signature", func(t *testing.T) {
+		bad := *leaf
+		bad.Signature = bytes.Clone(leaf.Signature)
+		bad.Signature[0] ^= 1
+		if _, err := gb.ProposeUpdateKeys(&bad, encPriv, sigPriv); !errors.Is(err, ErrBadSignature) {
+			t.Errorf("got %v, want %v", err, ErrBadSignature)
+		}
+	})
+	t.Run("signed for another leaf", func(t *testing.T) {
+		bad := *leaf
+		if err := bad.Sign(cs, sigPriv, gb.Context.GroupID, gb.Index+1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gb.ProposeUpdateKeys(&bad, encPriv, sigPriv); !errors.Is(err, ErrBadSignature) {
+			t.Errorf("got %v, want %v", err, ErrBadSignature)
+		}
+	})
+
 	// An update proposed without keeping the private key cannot be
 	// followed, and says so rather than failing to decrypt.
 	t.Run("key not kept", func(t *testing.T) {
