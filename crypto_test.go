@@ -10,14 +10,20 @@ import (
 	"crypto/fips140"
 	"crypto/hpke"
 	"crypto/mldsa"
+	"crypto/sha3"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tmc/mls/internal/ed448"
 )
 
 // hexBytes decodes a hex string from a JSON test vector.
@@ -442,4 +448,113 @@ func TestPQSuites(t *testing.T) {
 			}
 		})
 	}
+}
+
+// EdDSA verification as RFC 8032 defines it accepts a public key or a
+// signature point R of small order, and with the key and R both the
+// identity, the signature (R, s = 0) verifies for every message with no
+// private key behind it. VerifyWithLabel refuses both, for Ed25519 and
+// Ed448, and so a key package forged that way does not validate.
+func TestEdDSASmallOrder(t *testing.T) {
+	msg, err := signContent("label", []byte("content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		cs   CipherSuite
+		size int // of a point or scalar encoding
+		// smallR returns a genuine public key and a signature of
+		// msg under it whose R is the identity, which verifies
+		// when s = k*a, a being the private scalar.
+		smallR func(identity []byte) (pub, sig []byte)
+	}{
+		{"Ed25519", X25519AES128GCMSHA256Ed25519, 32, func(identity []byte) ([]byte, []byte) {
+			seed := make([]byte, ed25519.SeedSize)
+			seed[0] = 7
+			pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+			h := sha512.Sum512(seed)
+			h[0] &= 248
+			h[31] &= 63
+			h[31] |= 64
+			k := sha512.Sum512(slices.Concat(identity, pub, msg))
+			order, _ := new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
+			sig := smallRSignature(identity, k[:], h[:32], order, 32)
+			if !ed25519.Verify(pub, msg, sig) {
+				t.Fatal("the small-order R signature does not verify under RFC 8032")
+			}
+			return pub, sig
+		}},
+		{"Ed448", X448AES256GCMSHA512Ed448, 57, func(identity []byte) ([]byte, []byte) {
+			seed := make([]byte, ed448.SeedSize)
+			seed[0] = 7
+			key, err := ed448.NewKeyFromSeed(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub := key.Public()
+			h := sha3.SumSHAKE256(seed, 114)
+			h[0] &= 252
+			h[55] |= 128
+			h[56] = 0
+			// dom4(0, ""): "SigEd448", phflag 0, an empty context.
+			k := sha3.SumSHAKE256(slices.Concat([]byte("SigEd448\x00\x00"), identity, pub, msg), 114)
+			order, _ := new(big.Int).SetString("181709681073901722637330951972001133588410340171829515070372549795146003961539585716195755291692375963310293709091662304773755859649779", 10)
+			sig := smallRSignature(identity, k, h[:57], order, 57)
+			if !ed448.Verify(pub, msg, sig, "") {
+				t.Fatal("the small-order R signature does not verify under RFC 8032")
+			}
+			return pub, sig
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cs := tt.cs
+			skipUnapproved(t, cs)
+			identity := make([]byte, tt.size)
+			identity[0] = 1
+			forged := append(bytes.Clone(identity), make([]byte, tt.size)...) // R = identity, s = 0
+			if err := cs.VerifyWithLabel(identity, "label", []byte("any content"), forged); !errors.Is(err, ErrBadSignature) {
+				t.Errorf("small-order key: VerifyWithLabel = %v, want %v", err, ErrBadSignature)
+			}
+
+			pub, sig := tt.smallR(identity)
+			if err := cs.VerifyWithLabel(pub, "label", []byte("content"), sig); !errors.Is(err, ErrBadSignature) {
+				t.Errorf("small-order R: VerifyWithLabel = %v, want %v", err, ErrBadSignature)
+			}
+
+			// A key package forged with the identity key and no
+			// private key.
+			c := newTestClient(t, cs, "mallory")
+			kp := *c.KeyPackage
+			kp.LeafNode.SignatureKey = identity
+			kp.LeafNode.Signature = forged
+			kp.Signature = forged
+			if err := kp.Validate(time.Now()); !errors.Is(err, ErrBadSignature) {
+				t.Errorf("forged key package: Validate = %v, want %v", err, ErrBadSignature)
+			}
+		})
+	}
+}
+
+// smallRSignature returns the signature (R, s) with s = k*a mod order,
+// where k and a are little-endian encodings, s is encoded in n bytes.
+// With R the identity it verifies for the public key [a]B.
+func smallRSignature(r, k, a []byte, order *big.Int, n int) []byte {
+	s := new(big.Int).Mul(leInt(k), leInt(a))
+	s.Mod(s, order)
+	return slices.Concat(r, leBytes(s, n))
+}
+
+// leInt decodes a little-endian integer.
+func leInt(b []byte) *big.Int {
+	b = slices.Clone(b)
+	slices.Reverse(b)
+	return new(big.Int).SetBytes(b)
+}
+
+// leBytes encodes x as an n-byte little-endian integer.
+func leBytes(x *big.Int, n int) []byte {
+	b := x.FillBytes(make([]byte, n))
+	slices.Reverse(b)
+	return b
 }

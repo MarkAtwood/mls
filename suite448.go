@@ -117,15 +117,46 @@ func signEd448(priv, msg []byte) ([]byte, error) {
 	return sig, err
 }
 
-// verifyEd448 checks an Ed448 signature made by signEd448.
+// verifyEd448 checks an Ed448 signature made by signEd448. As
+// VerifyWithLabel does for Ed25519, it refuses a public key or R of small
+// order, under which one signature verifies for every message.
 func verifyEd448(pub SignaturePublicKey, msg, sig []byte) error {
 	if len(pub) != ed448.PublicKeySize {
 		return errors.New("mls: bad Ed448 public key size")
+	}
+	if len(sig) != ed448.SignatureSize || ed448SmallOrder(pub) || ed448SmallOrder(sig[:ed448.PublicKeySize]) {
+		return ErrBadSignature
 	}
 	if !ed448.Verify(pub, msg, sig, "") {
 		return ErrBadSignature
 	}
 	return nil
+}
+
+// ed448SmallOrderPoints are the encodings, sign bit clear, of the four
+// points of small order on edwards448: y = 0, whose two points differ
+// in the sign bit, and y = 1 and y = p-1. The decoder accepts no
+// non-canonical encoding.
+var ed448SmallOrderPoints = [...][57]byte{
+	{0x00},
+	{0x01},
+	{0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00},
+}
+
+// ed448SmallOrder reports whether the 57-byte point encoding b
+// decodes to a point of small order. RFC 8032, Section 5.2.7 accepts
+// such a public key or R. The values are public, so the comparison
+// need not be constant time.
+func ed448SmallOrder(b []byte) bool {
+	var p [57]byte
+	copy(p[:], b)
+	p[56] &= 0x7f
+	for _, q := range ed448SmallOrderPoints {
+		if p == q {
+			return true
+		}
+	}
+	return false
 }
 
 // generateEd448 returns a fresh Ed448 seed and its public key.
