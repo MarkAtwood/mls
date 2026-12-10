@@ -205,6 +205,11 @@ func (c *Client) join(w *Welcome, tree RatchetTree, old *Group) (*Group, error) 
 	if info.GroupContext.Version != Version10 {
 		return nil, ErrUnsupportedVersion
 	}
+	// A client joins only a group whose extensions it supports.
+	// See RFC 9420, Section 13.4.
+	if !c.KeyPackage.LeafNode.Capabilities.supportsGroupContext(&info.GroupContext) {
+		return nil, ErrUnsupportedCapability
+	}
 	var carried RatchetTree
 	if ok, err := info.Extensions.Decode(ExtensionTypeRatchetTree, &carried); err != nil {
 		return nil, err

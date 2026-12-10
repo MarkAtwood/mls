@@ -226,3 +226,36 @@ func TestJoinTreeOutOfBand(t *testing.T) {
 		}
 	})
 }
+
+// A client joins only a group whose context carries no extension it
+// does not support, the default types aside. See RFC 9420, Section
+// 13.4. The welcome is forged as alice, who holds the joiner secret
+// and so can confirm any group context she likes; an honest adder
+// would not have added dave.
+func TestJoinUnsupportedGroupContextExtension(t *testing.T) {
+	jc := newJoinCase(t)
+	withExtension := func(t *testing.T, e Extension) *Welcome {
+		return jc.forge(t, func(info *GroupInfo, s *GroupSecrets) {
+			info.GroupContext.Extensions = append(info.GroupContext.Extensions, e)
+			sched, err := newKeySchedule(jc.cs, s.JoinerSecret, nil, &info.GroupContext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.ConfirmationTag, err = jc.cs.ConfirmationTag(sched.ConfirmationKey, info.GroupContext.ConfirmedTranscriptHash); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	w := withExtension(t, Extension{Type: 0xff00, Data: []byte("on")})
+	if _, err := jc.joiner().Join(w, nil); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Errorf("Join of a group with an unsupported extension = %v, want %v", err, ErrUnsupportedCapability)
+	}
+	var senders Extensions
+	if err := senders.Set(ExtensionTypeExternalSenders, &ExternalSenders{}); err != nil {
+		t.Fatal(err)
+	}
+	w = withExtension(t, senders[0])
+	if _, err := jc.joiner().Join(w, nil); err != nil {
+		t.Errorf("Join of a group with a default extension: %v", err)
+	}
+}

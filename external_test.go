@@ -346,3 +346,30 @@ func TestJoinExternalPSK(t *testing.T) {
 		})
 	}
 }
+
+// A client joins by external commit only a group whose context
+// carries no extension it does not support, the default types aside.
+// See RFC 9420, Section 13.4.
+func TestJoinExternalUnsupportedGroupContextExtension(t *testing.T) {
+	cs := testSuite()
+	alice := newTestClient(t, cs, "alice")
+	alice.KeyPackage.LeafNode.Capabilities.Extensions = []ExtensionType{0xff00}
+	if err := alice.KeyPackage.LeafNode.Sign(cs, alice.SignaturePriv, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.KeyPackage.Sign(alice.SignaturePriv); err != nil {
+		t.Fatal(err)
+	}
+	g, err := alice.NewGroup([]byte("group"), Extensions{{Type: 0xff00, Data: []byte("on")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := g.GroupInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave := newTestClient(t, cs, "dave")
+	if _, _, err := dave.JoinExternal(send(t, info).GroupInfo, nil, nil); !errors.Is(err, ErrUnsupportedCapability) {
+		t.Errorf("JoinExternal = %v, want %v", err, ErrUnsupportedCapability)
+	}
+}

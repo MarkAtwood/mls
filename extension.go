@@ -201,6 +201,19 @@ func (caps *Capabilities) supportsProposal(t ProposalType) bool {
 		slices.Contains(caps.Proposals, t)
 }
 
+// supportsGroupContext reports whether caps supports every extension
+// in the group context ctx. RFC 9420, Section 13.4 requires it of a
+// member being added and of a client joining, so that every member
+// supports every extension the group uses.
+func (caps *Capabilities) supportsGroupContext(ctx *GroupContext) bool {
+	for _, e := range ctx.Extensions {
+		if !caps.supportsExtension(e.Type) {
+			return false
+		}
+	}
+	return true
+}
+
 // An ExternalPub publishes the public half of a group's external init
 // key, which lets a non-member join by external commit. It appears in
 // a GroupInfo. See RFC 9420, Section 12.4.3.2.
