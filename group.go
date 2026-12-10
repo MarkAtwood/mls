@@ -453,8 +453,13 @@ func (g *Group) Unprotect(m *Message) (*AuthenticatedContent, error) {
 
 // Protect frames application data as a private message of this epoch,
 // padded as the client's [Client.Padding] asks. It advances the
-// member's own application ratchet in g.
+// member's own application ratchet in g. A group that has committed a
+// Reinit proposal sends nothing more, and Protect reports
+// [ErrReinitialized]. See RFC 9420, Section 12.4.2.
 func (g *Group) Protect(authenticatedData, plaintext []byte) (*Message, error) {
+	if g.reinit != nil {
+		return nil, ErrReinitialized
+	}
 	cs := g.CipherSuite
 	c := &AuthenticatedContent{
 		WireFormat: WireFormatPrivateMessage,

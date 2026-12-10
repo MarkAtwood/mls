@@ -118,6 +118,28 @@ func TestGroupInfoAfterReinit(t *testing.T) {
 	}
 }
 
+// After a commit covering a Reinit, Protect must refuse to send
+// application data in the retired group. See RFC 9420, Section 12.4.2.
+func TestProtectAfterReinit(t *testing.T) {
+	cs := testSuite()
+	_, _, _, ga, gb, _ := setup(t, cs)
+	ri := &Reinit{GroupID: []byte("successor"), Version: Version10, CipherSuite: cs}
+	ga2, commit, _, err := ga.Commit([]*Proposal{{Type: ProposalTypeReinit, Reinit: ri}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb2, _, err := gb.Handle(send(t, commit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ga2.Protect(nil, []byte("hello")); !errors.Is(err, ErrReinitialized) {
+		t.Errorf("ga2.Protect() = %v, want ErrReinitialized", err)
+	}
+	if _, err := gb2.Protect(nil, []byte("hello")); !errors.Is(err, ErrReinitialized) {
+		t.Errorf("gb2.Protect() = %v, want ErrReinitialized", err)
+	}
+}
+
 // When an external resync removes a member's leaf and immediately
 // occupies that same leaf index, the removed member must get
 // ErrRemoved rather than ErrBadTreeKEM.
