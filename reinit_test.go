@@ -429,6 +429,33 @@ func TestResumeReinitEpoch(t *testing.T) {
 	}
 }
 
+// A branch is resumed from the old group's current epoch, so that its
+// members are checked against the group the resumption key came from.
+// Here the welcome names an earlier epoch, before Dave joined, yet
+// branches him in. See RFC 9420, Sections 8.4 and 11.3.
+func TestResumeBranchEpoch(t *testing.T) {
+	cs := testSuite()
+	_, _, _, ga, gb, _ := setup(t, cs)
+	bob2 := newTestClient(t, cs, "bob")
+	dave2 := newTestClient(t, cs, "dave")
+	sub, welcome, err := ga.resume(ga.client, []byte("subgroup"), ga.Context.Extensions, ResumptionPSKUsageBranch, []*KeyPackage{bob2.KeyPackage, dave2.KeyPackage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave := newTestClient(t, cs, "dave")
+	_, commit, _, err := ga.Commit([]*Proposal{{Type: ProposalTypeAdd, Add: &Add{KeyPackage: *dave.KeyPackage}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb2, _, err := gb.Handle(send(t, commit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob2.Resume(send(t, welcome).Welcome, sub.Tree, gb2); !errors.Is(err, ErrNotResumed) {
+		t.Errorf("Resume = %v, want %v", err, ErrNotResumed)
+	}
+}
+
 // A welcome links the new group to at most one old one. See RFC 9420,
 // Section 12.4.3.1.
 func TestResumeTwoPSKs(t *testing.T) {

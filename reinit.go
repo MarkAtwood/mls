@@ -134,9 +134,12 @@ func (g *Group) resume(c *Client, groupID []byte, extensions Extensions, usage R
 // 9420, Sections 11.2 and 11.3 require of the new group: it must be
 // at epoch 1, it must match the parameters of the group it resumes,
 // a reinitialized group must be resumed from the epoch that committed
-// the Reinit, a reinitialized group must hold exactly the members of
-// old, and a branch must hold only members of old, all as
-// c.SameIdentity judges. A branch must also have a new group ID, since
+// the Reinit, a branch must be resumed from old's current epoch, a
+// reinitialized group must hold exactly the members of old, and a
+// branch must hold only members of old, all as c.SameIdentity judges.
+// Old's members are known only for its current epoch, which is why a
+// branch from an earlier one is refused: Section 11.3 checks the
+// branch against the group the resumption key came from (Section 8.4). A branch must also have a new group ID, since
 // Section 11 asks that group IDs be unique.
 func (c *Client) Resume(w *Welcome, tree RatchetTree, old *Group) (*Group, error) {
 	g, err := c.join(w, tree, old)
@@ -163,7 +166,8 @@ func (c *Client) Resume(w *Welcome, tree RatchetTree, old *Group) (*Group, error
 			return nil, ErrNotResumed
 		}
 	case ResumptionPSKUsageBranch:
-		if g.Context.Version != old.Context.Version || g.CipherSuite != old.CipherSuite ||
+		if psk.PSKEpoch != old.Context.Epoch ||
+			g.Context.Version != old.Context.Version || g.CipherSuite != old.CipherSuite ||
 			bytes.Equal(g.Context.GroupID, old.Context.GroupID) {
 			return nil, ErrNotResumed
 		}
