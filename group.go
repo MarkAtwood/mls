@@ -454,7 +454,14 @@ func (g *Group) Unprotect(m *Message) (*AuthenticatedContent, error) {
 // Protect frames application data as a private message of this epoch,
 // padded as the client's [Client.Padding] asks. It advances the
 // member's own application ratchet in g.
+//
+// Protect reports [ErrPendingProposals] while g holds proposals, its
+// member's own or others', since RFC 9420, Section 12.4 requires a
+// commit before any more application data.
 func (g *Group) Protect(authenticatedData, plaintext []byte) (*Message, error) {
+	if len(g.proposals) > 0 {
+		return nil, ErrPendingProposals
+	}
 	cs := g.CipherSuite
 	c := &AuthenticatedContent{
 		WireFormat: WireFormatPrivateMessage,

@@ -723,3 +723,30 @@ func TestHandleHollow(t *testing.T) {
 		})
 	}
 }
+
+// A member holding proposals, its own or another's, commits before it
+// sends application data, as RFC 9420, Section 12.4 requires. Protect
+// refuses until then.
+func TestProtectWithPendingProposals(t *testing.T) {
+	a, b, c := threeMember(t)
+	m, err := b.Propose(&Proposal{Type: ProposalTypeRemove, Remove: &Remove{Removed: uint32(c.Index)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Handle(send(t, m)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Protect(nil, []byte("hello")); !errors.Is(err, ErrPendingProposals) {
+		t.Errorf("Protect with a received proposal pending: %v, want %v", err, ErrPendingProposals)
+	}
+	if _, err := b.Protect(nil, []byte("hello")); !errors.Is(err, ErrPendingProposals) {
+		t.Errorf("Protect with its own proposal pending: %v, want %v", err, ErrPendingProposals)
+	}
+	a2, _, _, err := a.Commit(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a2.Protect(nil, []byte("hello")); err != nil {
+		t.Errorf("Protect after the commit: %v", err)
+	}
+}

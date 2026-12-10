@@ -181,8 +181,12 @@ func (w *world) send(from *member, e envelope) {
 
 func protect(t *fuzztape.T, w *world, m *member) {
 	text := fmt.Appendf(nil, "%s:%d", m.name, w.sent)
-	w.sent++
 	msg, err := m.g.Protect(nil, text)
+	if errors.Is(err, mls.ErrPendingProposals) {
+		// A member holding proposals must commit first.
+		return
+	}
+	w.sent++
 	if err != nil {
 		t.Fatalf("%s: protect in epoch %d: %v", m.name, m.g.Epoch(), err)
 	}

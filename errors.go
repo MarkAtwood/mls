@@ -238,3 +238,9 @@ var ErrMembership = errors.New("mls: new group's members do not match the old gr
 // the group ID of the group it branches from. A branch is a new group,
 // and RFC 9420, Sections 11 and 12.4.3.1 ask that group IDs be unique.
 var ErrSameGroupID = errors.New("mls: new group has the group id of the old one")
+
+// ErrPendingProposals is reported by [Group.Protect] for a group
+// holding proposals that no commit has covered yet. RFC 9420,
+// Section 12.4 requires a member that has observed a proposal to
+// send a commit before it sends application data.
+var ErrPendingProposals = errors.New("mls: proposals must be committed before sending application data")

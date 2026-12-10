@@ -82,11 +82,14 @@ func TestProposeUpdate(t *testing.T) {
 	if bytes.Equal(bob.SignaturePriv, sigPriv) {
 		t.Fatal("rotation mutated shared client")
 	}
-	oldMessage, err := gb.Protect(nil, []byte("old epoch"))
+	// Bob's own update is pending in the old epoch, so he cannot
+	// send application data there; his group info shows which key
+	// he signs with.
+	info, err := gb.GroupInfo()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ga.Unprotect(send(t, oldMessage)); err != nil {
+	if err := send(t, info).GroupInfo.Verify(gb.Tree.Leaf(gb.Index).SignatureKey); err != nil {
 		t.Fatalf("old epoch signer changed: %v", err)
 	}
 	msg, err := gb2.Protect(nil, []byte("hello"))
