@@ -275,6 +275,15 @@ func (l *proposalList) check(p proposal) error {
 		if l.exts {
 			return fmt.Errorf("%w: two group_context_extensions proposals", ErrProposalList)
 		}
+		// Section 17.3 registers each extension type for the
+		// messages it may appear in. These may not appear in the
+		// group context.
+		for _, e := range p.GroupContextExtensions.Extensions {
+			switch e.Type {
+			case ExtensionTypeApplicationID, ExtensionTypeRatchetTree, ExtensionTypeExternalPub:
+				return fmt.Errorf("%w: %v extension in the group context", ErrProposalList, e.Type)
+			}
+		}
 		// Section 11.1: the members already in the group must
 		// meet whatever the proposal requires of them, since
 		// nothing else will check them again. A member the

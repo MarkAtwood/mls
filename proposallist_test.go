@@ -31,8 +31,8 @@ func TestProposalList(t *testing.T) {
 			PSK: PreSharedKeyID{Type: PSKTypeResumption, Usage: u, PSKGroupID: []byte("group"), PSKEpoch: 1, PSKNonce: make([]byte, 32)},
 		}}
 	}
-	ext := func() *Proposal {
-		return &Proposal{Type: ProposalTypeGroupContextExtensions, GroupContextExtensions: &GroupContextExtensions{}}
+	ext := func(es ...Extension) *Proposal {
+		return &Proposal{Type: ProposalTypeGroupContextExtensions, GroupContextExtensions: &GroupContextExtensions{Extensions: es}}
 	}
 	remove := func(i uint32) *Proposal {
 		return &Proposal{Type: ProposalTypeRemove, Remove: &Remove{Removed: i}}
@@ -47,6 +47,11 @@ func TestProposalList(t *testing.T) {
 		{"add an existing member", []*Proposal{add(bob)}},
 		{"add the same client twice", []*Proposal{add(dave), add(dave)}},
 		{"two group_context_extensions", []*Proposal{ext(), ext()}},
+		// RFC 9420, Section 17.3 registers these for messages
+		// other than the group context.
+		{"application_id in the group context", []*Proposal{ext(Extension{Type: ExtensionTypeApplicationID})}},
+		{"ratchet_tree in the group context", []*Proposal{ext(Extension{Type: ExtensionTypeRatchetTree})}},
+		{"external_pub in the group context", []*Proposal{ext(Extension{Type: ExtensionTypeExternalPub})}},
 		{"external_init outside an external commit", []*Proposal{
 			{Type: ProposalTypeExternalInit, ExternalInit: &ExternalInit{KEMOutput: []byte("x")}},
 		}},
@@ -69,6 +74,16 @@ func TestProposalList(t *testing.T) {
 				t.Errorf("Commit = %v, want %v", err, ErrProposalList)
 			}
 		})
+	}
+
+	// The group context may carry the types registered for it and
+	// types the registry does not know.
+	var senders Extensions
+	if err := senders.Set(ExtensionTypeExternalSenders, &ExternalSenders{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := g.Commit([]*Proposal{ext(senders[0], Extension{Type: 0xff00})}); err != nil {
+		t.Errorf("Commit(external_senders, 0xff00) = %v", err)
 	}
 
 	// The same duplicate PreSharedKeyID twice is rejected, while
