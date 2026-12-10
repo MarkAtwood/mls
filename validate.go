@@ -20,9 +20,10 @@ func (l Lifetime) Contains(t time.Time) bool {
 
 // Validate checks a key package before it is used to add a client to
 // a group: its own signature, the leaf node rules of RFC 9420,
-// Section 7.3 that do not depend on the group, and that now falls
-// within the leaf node's lifetime. A zero now skips the lifetime
-// check.
+// Section 7.3 that do not depend on the group, that the leaf node's
+// capabilities cover the key package's own extensions (Section 10),
+// and that now falls within the leaf node's lifetime. A zero now
+// skips the lifetime check.
 func (p *KeyPackage) Validate(now time.Time) error {
 	if p.Version != Version10 {
 		return ErrUnsupportedVersion
@@ -38,6 +39,11 @@ func (p *KeyPackage) Validate(now time.Time) error {
 	}
 	if err := p.Verify(); err != nil {
 		return err
+	}
+	for _, e := range p.Extensions {
+		if !p.LeafNode.Capabilities.supportsExtension(e.Type) {
+			return ErrUnsupportedCapability
+		}
 	}
 	return validateLeaf(p.CipherSuite, &p.LeafNode, nil, 0)
 }

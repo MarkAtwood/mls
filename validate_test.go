@@ -38,6 +38,14 @@ func TestValidateKeyPackage(t *testing.T) {
 			// types must not be listed, and are supported.
 			p.LeafNode.Extensions = Extensions{{Type: ExtensionTypeApplicationID, Data: []byte("x")}}
 		}, nil},
+		{"key package extension not in capabilities", func(p *KeyPackage) {
+			// RFC 9420, Section 10.
+			p.Extensions = Extensions{{Type: 0xff00, Data: []byte("x")}}
+		}, ErrUnsupportedCapability},
+		{"key package extension in capabilities", func(p *KeyPackage) {
+			p.LeafNode.Capabilities.Extensions = []ExtensionType{0xff00}
+			p.Extensions = Extensions{{Type: 0xff00, Data: []byte("x")}}
+		}, nil},
 		{"credential not in capabilities", func(p *KeyPackage) {
 			p.LeafNode.Capabilities.Credentials = nil
 		}, ErrUnsupportedCapability},
