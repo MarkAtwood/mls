@@ -733,15 +733,16 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 	}
 	// A member the commit removes may find its leaf occupied again,
 	// by a client the same commit adds or by an external joiner
-	// that resyncs into it.
-	if next.Tree.Leaf(g.Index) == nil || slices.Contains(ch.added, g.Index) || (external && sender == g.Index) {
-		return nil, ErrRemoved
-	}
+	// that resyncs into it. It cannot decrypt the path or check the
+	// confirmation tag, but it checks the rest of the commit as
+	// every other member does (RFC 9420, Section 12.4.2) before
+	// reporting ErrRemoved.
+	removed := next.Tree.Leaf(g.Index) == nil || slices.Contains(ch.added, g.Index) || (external && sender == g.Index)
 	// An update the member itself proposed leaves a leaf whose
 	// encryption key only the member holds the private half of,
 	// kept by ProposeUpdate. Seat it before the path secrets are
 	// decrypted, which is what the committer encrypted to it.
-	if leaf := next.Tree.Leaf(g.Index); !bytes.Equal(leaf.EncryptionKey, g.Tree.Leaf(g.Index).EncryptionKey) {
+	if leaf := next.Tree.Leaf(g.Index); !removed && !bytes.Equal(leaf.EncryptionKey, g.Tree.Leaf(g.Index).EncryptionKey) {
 		priv, ok := g.updates[updateKey{string(leaf.EncryptionKey), string(leaf.SignatureKey)}]
 		if !ok {
 			return nil, ErrBadTreeKEM
@@ -767,13 +768,20 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 		if err := next.Tree.validateLeafInGroup(cs, &commit.Path.LeafNode, sender, &next.Context, LeafNodeSourceCommit); err != nil {
 			return nil, err
 		}
-		next.Secrets.prune(cs, next.Tree)
+	}
+	pskSecret, err := g.client.pskSecret(ch.psks, g)
+	if err != nil {
+		return nil, err
+	}
+	if removed {
+		return nil, ErrRemoved
+	}
+	next.Secrets.prune(cs, next.Tree)
+	if commit.Path != nil {
 		commitSecret, err = next.Tree.DecryptPathSecrets(cs, sender, commit.Path, &next.Context, next.Secrets, ch.added)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		next.Secrets.prune(cs, next.Tree)
 	}
 	if next.Context.TreeHash, err = next.Tree.RootHash(cs); err != nil {
 		return nil, err
@@ -782,10 +790,6 @@ func (g *Group) ApplyCommit(c *AuthenticatedContent) (*Group, error) {
 		return nil, err
 	}
 
-	pskSecret, err := g.client.pskSecret(ch.psks, g)
-	if err != nil {
-		return nil, err
-	}
 	// An external commit replaces the previous epoch's init secret
 	// with one the joiner sent. See RFC 9420, Section 8.3.
 	initSecret := g.schedule.InitSecret

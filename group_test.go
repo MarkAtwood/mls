@@ -209,6 +209,34 @@ func TestRemovedAndReplaced(t *testing.T) {
 	}
 }
 
+// A member that a commit removes checks the commit's pre-shared keys
+// like any other member, as RFC 9420, Section 12.4.2 requires: it
+// refuses a commit injecting a key it does not hold rather than
+// reporting its removal.
+func TestRemovedChecksPSKs(t *testing.T) {
+	a, b, c := threeMember(t)
+	a.client.PSK = func(PreSharedKeyID) ([]byte, error) { return []byte("secret"), nil }
+	_, commit, _, err := a.Commit([]*Proposal{
+		{Type: ProposalTypeRemove, Remove: &Remove{Removed: uint32(b.Index)}},
+		externalPSK("alice only"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit = send(t, commit)
+	if _, _, err := c.Handle(commit); !errors.Is(err, ErrUnknownPSK) {
+		t.Errorf("carol: %v, want %v", err, ErrUnknownPSK)
+	}
+	_, content, err := b.Handle(commit)
+	if !errors.Is(err, ErrUnknownPSK) {
+		t.Errorf("bob handling his own removal: %v, want %v", err, ErrUnknownPSK)
+	}
+	b.client.PSK = a.client.PSK
+	if _, err := b.ApplyCommit(content); !errors.Is(err, ErrRemoved) {
+		t.Errorf("bob, given the key, handling his own removal: %v, want %v", err, ErrRemoved)
+	}
+}
+
 // A joiner takes the leaf holding its key package's leaf node, not
 // just any leaf with its encryption key. See RFC 9420, Section
 // 12.4.3.1. Here a committer seats Mallory's signature key beside
